@@ -6,12 +6,40 @@
   <style>
     body { margin: 0; overflow: hidden; }
     canvas { display: block; }
+    #timer {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      padding: 6px 10px;
+      color: white;
+      background: #000a;
+      font: 16px sans-serif;
+    }
+    #game-over {
+      width: min(300px, 75vw);
+      padding: 24px;
+      border: 0;
+      color: white;
+      background: #171717;
+      font: 16px sans-serif;
+      text-align: center;
+    }
+    #game-over::backdrop { background: black; }
+    #game-over h1 { margin: 0; }
+    #game-over-results { min-height: 80px; }
+    #retry { padding: 8px 16px; font: inherit; cursor: pointer; }
   </style>
   <script type="importmap">
     { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
   </script>
 </head>
 <body>
+<div id="timer">Time 3:00</div>
+<dialog id="game-over" aria-labelledby="game-over-title">
+  <h1 id="game-over-title">Game Over</h1>
+  <div id="game-over-results"></div>
+  <button id="retry" type="button" autofocus>Retry</button>
+</dialog>
 <script type="module">
 import * as THREE from 'three';
 
@@ -55,6 +83,7 @@ const wallMaterial = new THREE.MeshStandardMaterial({ color: 0xdedad2 });
 const ceilingMaterial = new THREE.MeshStandardMaterial({ color: 0xf5f5f5 });
 
 const walls = [];
+const solidWallMeshes = [];
 
 function addWall(x1, x2, y1, y2, z1, z2, solid) {
   const geometry = new THREE.BoxGeometry(x2 - x1, y2 - y1, z2 - z1);
@@ -63,6 +92,7 @@ function addWall(x1, x2, y1, y2, z1, z2, solid) {
   scene.add(wall);
   if (solid) {
     walls.push({ x1: x1, x2: x2, z1: z1, z2: z2 });
+    solidWallMeshes.push(wall);
   }
 }
 
@@ -199,6 +229,90 @@ for (const hall of hallways) {
   }
 }
 
+const guardBlue = 0x3377ff;
+const guardRed = 0xff3333;
+const guardPenalty = 10;
+const guardTexture = new THREE.TextureLoader().load('./guard.png');
+const guardSight = new THREE.Raycaster();
+const guardTarget = new THREE.Vector3();
+const galleryAreas = [...hallways, ...rooms];
+let nextGuardHitTime = 0;
+
+function addGuard(hall) {
+  const material = new THREE.SpriteMaterial({ map: guardTexture, color: guardBlue });
+  const figure = new THREE.Sprite(material);
+  figure.scale.set(1, 1.75, 1);
+  figure.position.set(hall.x, 0.875, hall.z);
+  scene.add(figure);
+  const axis = hall.width > hall.depth ? 'x' : 'z';
+  return {
+    figure, hall, axis, patrolOffset: 3,
+    seesPlayer: false, returnPath: [hall]
+  };
+}
+
+const guards = [addGuard(hallways[2]), addGuard(hallways[0])];
+
+function guardCanSee(position, player, distance) {
+  if (distance > 8) return false;
+
+  guardSight.ray.origin.set(position.x, player.y, position.z);
+  guardSight.ray.direction.set(player.x - position.x, 0, player.z - position.z).normalize();
+  guardSight.far = distance;
+  return guardSight.intersectObjects(solidWallMeshes, false).length === 0;
+}
+
+function rememberGuardArea(position, returnPath) {
+  const area = galleryAreas.find(({ x, z, width = roomSize, depth = roomSize }) =>
+    Math.abs(position.x - x) <= width / 2 && Math.abs(position.z - z) <= depth / 2
+  );
+  if (!area) return;
+
+  // Retrace the route to the patrol, skipping any loops.
+  const previousVisit = returnPath.indexOf(area);
+  if (previousVisit === -1) returnPath.push(area);
+  else returnPath.length = previousVisit + 1;
+}
+
+function updateGuards(delta, gameTime) {
+  const player = camera.position;
+  for (const guard of guards) {
+    const { figure, hall, axis, returnPath } = guard;
+    const position = figure.position;
+    const distance = Math.hypot(player.x - position.x, player.z - position.z);
+    const seesPlayer = guardCanSee(position, player, distance);
+
+    if (seesPlayer && !guard.seesPlayer) deductTime(guardPenalty);
+    guard.seesPlayer = seesPlayer;
+    figure.material.color.setHex(seesPlayer ? guardRed : guardBlue);
+
+    let step = 1.3 * delta;
+    if (seesPlayer) {
+      guardTarget.set(player.x, position.y, player.z);
+      step = Math.min(2.5 * delta, Math.max(0, distance - 0.5));
+    } else {
+      const area = returnPath.at(-1);
+      const returningToHall = area !== hall;
+      guardTarget.set(area.x, position.y, area.z);
+      if (!returningToHall) guardTarget[axis] += guard.patrolOffset;
+      if (position.distanceTo(guardTarget) < 0.05) {
+        if (returningToHall) returnPath.pop();
+        else guard.patrolOffset *= -1;
+      }
+    }
+
+    guardTarget.sub(position).clampLength(0, step);
+    moveOnFloor(position, guardTarget.x, guardTarget.z);
+    if (seesPlayer) rememberGuardArea(position, returnPath);
+
+    const touchingPlayer = seesPlayer && Math.hypot(player.x - position.x, player.z - position.z) <= 0.65;
+    if (touchingPlayer && gameTime >= nextGuardHitTime) {
+      deductTime(guardPenalty);
+      nextGuardHitTime = gameTime + 1;
+    }
+  }
+}
+
 const keys = {};
 let yaw = 0;
 let pitch = 0;
@@ -245,6 +359,11 @@ function hitsWall(x, z) {
   return false;
 }
 
+function moveOnFloor(position, moveX, moveZ) {
+  if (!hitsWall(position.x + moveX, position.z)) position.x += moveX;
+  if (!hitsWall(position.x, position.z + moveZ)) position.z += moveZ;
+}
+
 function movePlayer(delta) {
   let forward = 0;
   let sideways = 0;
@@ -259,22 +378,41 @@ function movePlayer(delta) {
   const moveX = (-Math.sin(yaw) * forward + Math.cos(yaw) * sideways) * step;
   const moveZ = (-Math.cos(yaw) * forward - Math.sin(yaw) * sideways) * step;
 
-  if (!hitsWall(camera.position.x + moveX, camera.position.z)) {
-    camera.position.x += moveX;
-  }
-  if (!hitsWall(camera.position.x, camera.position.z + moveZ)) {
-    camera.position.z += moveZ;
-  }
+  moveOnFloor(camera.position, moveX, moveZ);
 }
 
-const clock = new THREE.Clock();
+const timer = document.getElementById('timer');
+let timeLeft = 180;
 
+function deductTime(seconds) {
+  timeLeft = Math.max(0, timeLeft - seconds);
+}
+
+const gameOver = document.getElementById('game-over');
+gameOver.addEventListener('cancel', event => event.preventDefault());
+document.getElementById('retry').addEventListener('click', () => window.location.reload());
+
+const clock = new THREE.Clock();
 function animate() {
-  requestAnimationFrame(animate);
-  const delta = Math.min(clock.getDelta(), 0.05);
-  movePlayer(delta);
+  const elapsed = clock.getDelta();
+  const delta = Math.min(elapsed, 0.05);
+  deductTime(elapsed);
+  if (timeLeft > 0) {
+    movePlayer(delta);
+    updateGuards(delta, clock.elapsedTime);
+  }
+  const seconds = Math.ceil(timeLeft);
+  timer.textContent = `Time ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+
+  if (timeLeft === 0) {
+    if (document.pointerLockElement) document.exitPointerLock();
+    gameOver.showModal();
+    return;
+  }
+
   camera.rotation.set(pitch, yaw, 0);
   renderer.render(scene, camera);
+  requestAnimationFrame(animate);
 }
 
 animate();
