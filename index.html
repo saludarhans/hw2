@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Gallery Environment</title>
+  <style>
+    body { margin: 0; overflow: hidden; }
+    canvas { display: block; }
+  </style>
+  <script type="importmap">
+    { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
+  </script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+
+const roomSize = 14;
+const half = roomSize / 2;
+const wallHeight = 4;
+const doorWidth = 3;
+const doorHeight = 3;
+const thickness = 0.2;
+const playerRadius = 0.3;
+const speed = 4;
+
+const rooms = [
+  { x: 0, z: 0, doors: ['N', 'E', 'W'] },
+  { x: 22, z: 0, doors: ['N', 'W'] },
+  { x: -22, z: 0, doors: ['E'] },
+  { x: 0, z: -22, doors: ['S', 'E'] },
+  { x: 22, z: -22, doors: ['S', 'W'] }
+];
+
+const hallways = [
+  { x: 11, z: 0, width: 8, depth: 3 },
+  { x: -11, z: 0, width: 8, depth: 3 },
+  { x: 0, z: -11, width: 3, depth: 8 },
+  { x: 11, z: -22, width: 8, depth: 3 },
+  { x: 22, z: -11, width: 3, depth: 8 }
+];
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 100);
+camera.rotation.order = 'YXZ';
+camera.position.set(0, 1.6, 5);
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.35));
+
+const wallMaterial = new THREE.MeshStandardMaterial({ color: 0xdedad2 });
+const ceilingMaterial = new THREE.MeshStandardMaterial({ color: 0xf5f5f5 });
+
+const walls = [];
+
+function addWall(x1, x2, y1, y2, z1, z2, solid) {
+  const geometry = new THREE.BoxGeometry(x2 - x1, y2 - y1, z2 - z1);
+  const wall = new THREE.Mesh(geometry, wallMaterial);
+  wall.position.set((x1 + x2) / 2, (y1 + y2) / 2, (z1 + z2) / 2);
+  scene.add(wall);
+  if (solid) {
+    walls.push({ x1: x1, x2: x2, z1: z1, z2: z2 });
+  }
+}
+
+function makeCheckerTexture(width, depth) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 2;
+  canvas.height = 2;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#eeeeee';
+  ctx.fillRect(0, 0, 2, 2);
+  ctx.fillStyle = '#333333';
+  ctx.fillRect(0, 0, 1, 1);
+  ctx.fillRect(1, 1, 1, 1);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.magFilter = THREE.NearestFilter;
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(width / 2, depth / 2);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+function addFloorAndCeiling(x, z, width, depth, height) {
+  const floorMaterial = new THREE.MeshStandardMaterial({ map: makeCheckerTexture(width, depth) });
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(width, depth), floorMaterial);
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.set(x, 0, z);
+  scene.add(floor);
+
+  const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(width, depth), ceilingMaterial);
+  ceiling.rotation.x = Math.PI / 2;
+  ceiling.position.set(x, height, z);
+  scene.add(ceiling);
+}
+
+function addUplight(x, z, targetX, targetZ) {
+  const spot = new THREE.SpotLight(0xffffff, 30, 0, Math.PI / 6, 0.5, 2);
+  spot.position.set(x, 0.1, z);
+  spot.target.position.set(targetX, 2.8, targetZ);
+  scene.add(spot);
+  scene.add(spot.target);
+}
+
+for (const room of rooms) {
+  const x = room.x;
+  const z = room.z;
+  const d = doorWidth / 2;
+
+  addFloorAndCeiling(x, z, roomSize, roomSize, wallHeight);
+
+  const left = x - half - thickness;
+  const right = x + half + thickness;
+  const front = z - half - thickness;
+  const back = z + half + thickness;
+
+  if (room.doors.includes('N')) {
+    addWall(left, x - d, 0, wallHeight, front, z - half, true);
+    addWall(x + d, right, 0, wallHeight, front, z - half, true);
+    addWall(x - d, x + d, doorHeight, wallHeight, front, z - half, false);
+  } else {
+    addWall(left, right, 0, wallHeight, front, z - half, true);
+  }
+
+  if (room.doors.includes('S')) {
+    addWall(left, x - d, 0, wallHeight, z + half, back, true);
+    addWall(x + d, right, 0, wallHeight, z + half, back, true);
+    addWall(x - d, x + d, doorHeight, wallHeight, z + half, back, false);
+  } else {
+    addWall(left, right, 0, wallHeight, z + half, back, true);
+  }
+
+  if (room.doors.includes('W')) {
+    addWall(left, x - half, 0, wallHeight, front, z - d, true);
+    addWall(left, x - half, 0, wallHeight, z + d, back, true);
+    addWall(left, x - half, doorHeight, wallHeight, z - d, z + d, false);
+  } else {
+    addWall(left, x - half, 0, wallHeight, front, back, true);
+  }
+
+  if (room.doors.includes('E')) {
+    addWall(x + half, right, 0, wallHeight, front, z - d, true);
+    addWall(x + half, right, 0, wallHeight, z + d, back, true);
+    addWall(x + half, right, doorHeight, wallHeight, z - d, z + d, false);
+  } else {
+    addWall(x + half, right, 0, wallHeight, front, back, true);
+  }
+
+  const light = new THREE.PointLight(0xfff2dd, 35, 0, 2);
+  light.position.set(x, wallHeight - 1.2, z);
+  scene.add(light);
+
+  const uplights = [];
+  if (!room.doors.includes('N')) uplights.push([x, z - half, 0, 1]);
+  if (!room.doors.includes('S')) uplights.push([x, z + half, 0, -1]);
+  if (!room.doors.includes('E')) uplights.push([x + half, z, -1, 0]);
+  if (!room.doors.includes('W')) uplights.push([x - half, z, 1, 0]);
+  if (room.doors.includes('N')) {
+    uplights.push([x - 4.5, z - half, 0, 1]);
+    uplights.push([x + 4.5, z - half, 0, 1]);
+  }
+  if (room.doors.includes('S')) {
+    uplights.push([x - 4.5, z + half, 0, -1]);
+    uplights.push([x + 4.5, z + half, 0, -1]);
+  }
+  if (room.doors.includes('E')) {
+    uplights.push([x + half, z - 4.5, -1, 0]);
+    uplights.push([x + half, z + 4.5, -1, 0]);
+  }
+  if (room.doors.includes('W')) {
+    uplights.push([x - half, z - 4.5, 1, 0]);
+    uplights.push([x - half, z + 4.5, 1, 0]);
+  }
+  for (let i = 0; i < 3; i++) {
+    const [wx, wz, nx, nz] = uplights[i];
+    addUplight(wx + nx * 0.5, wz + nz * 0.5, wx, wz);
+  }
+}
+
+for (const hall of hallways) {
+  addFloorAndCeiling(hall.x, hall.z, hall.width, hall.depth, doorHeight);
+
+  if (hall.width > hall.depth) {
+    const x1 = hall.x - hall.width / 2 + thickness;
+    const x2 = hall.x + hall.width / 2 - thickness;
+    const side = hall.depth / 2;
+    addWall(x1, x2, 0, doorHeight, hall.z - side - thickness, hall.z - side, true);
+    addWall(x1, x2, 0, doorHeight, hall.z + side, hall.z + side + thickness, true);
+  } else {
+    const z1 = hall.z - hall.depth / 2 + thickness;
+    const z2 = hall.z + hall.depth / 2 - thickness;
+    const side = hall.width / 2;
+    addWall(hall.x - side - thickness, hall.x - side, 0, doorHeight, z1, z2, true);
+    addWall(hall.x + side, hall.x + side + thickness, 0, doorHeight, z1, z2, true);
+  }
+}
+
+const keys = {};
+let yaw = 0;
+let pitch = 0;
+let dragging = false;
+
+document.addEventListener('keydown', function (event) {
+  keys[event.code] = true;
+});
+
+document.addEventListener('keyup', function (event) {
+  keys[event.code] = false;
+});
+
+renderer.domElement.addEventListener('click', function () {
+  try {
+    const result = renderer.domElement.requestPointerLock();
+    if (result && result.catch) result.catch(function () {});
+  } catch (error) {}
+});
+
+renderer.domElement.addEventListener('mousedown', function () {
+  dragging = true;
+});
+
+document.addEventListener('mouseup', function () {
+  dragging = false;
+});
+
+document.addEventListener('mousemove', function (event) {
+  if (document.pointerLockElement !== renderer.domElement && !dragging) return;
+  yaw -= event.movementX * 0.002;
+  pitch -= event.movementY * 0.002;
+  pitch = Math.max(-1.4, Math.min(1.4, pitch));
+});
+
+function hitsWall(x, z) {
+  for (const wall of walls) {
+    const closestX = Math.max(wall.x1, Math.min(x, wall.x2));
+    const closestZ = Math.max(wall.z1, Math.min(z, wall.z2));
+    const dx = x - closestX;
+    const dz = z - closestZ;
+    if (dx * dx + dz * dz < playerRadius * playerRadius) return true;
+  }
+  return false;
+}
+
+function movePlayer(delta) {
+  let forward = 0;
+  let sideways = 0;
+  if (keys['KeyW'] || keys['ArrowUp']) forward += 1;
+  if (keys['KeyS'] || keys['ArrowDown']) forward -= 1;
+  if (keys['KeyD'] || keys['ArrowRight']) sideways += 1;
+  if (keys['KeyA'] || keys['ArrowLeft']) sideways -= 1;
+  if (forward === 0 && sideways === 0) return;
+
+  const length = Math.sqrt(forward * forward + sideways * sideways);
+  const step = speed * delta / length;
+  const moveX = (-Math.sin(yaw) * forward + Math.cos(yaw) * sideways) * step;
+  const moveZ = (-Math.cos(yaw) * forward - Math.sin(yaw) * sideways) * step;
+
+  if (!hitsWall(camera.position.x + moveX, camera.position.z)) {
+    camera.position.x += moveX;
+  }
+  if (!hitsWall(camera.position.x, camera.position.z + moveZ)) {
+    camera.position.z += moveZ;
+  }
+}
+
+const clock = new THREE.Clock();
+
+function animate() {
+  requestAnimationFrame(animate);
+  const delta = Math.min(clock.getDelta(), 0.05);
+  movePlayer(delta);
+  camera.rotation.set(pitch, yaw, 0);
+  renderer.render(scene, camera);
+}
+
+animate();
+
+window.addEventListener('resize', function () {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+window.gallery = { scene: scene, camera: camera, walls: walls };
+</script>
+</body>
+</html>
